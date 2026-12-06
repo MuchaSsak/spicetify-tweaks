@@ -44,7 +44,7 @@ static class Program
 
         using var tray = new NotifyIcon
         {
-            Icon = MakeIcon(),
+            Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? MakeIcon(),
             Text = "Subtitle Overlay (Ctrl+Alt+S)",
             ContextMenuStrip = menu,
             Visible = true,

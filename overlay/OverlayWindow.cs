@@ -53,8 +53,6 @@ sealed class OverlayWindow : Window
         {
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center,
-            FontWeight = FontWeights.Bold,
-            FontFamily = new FontFamily("Segoe UI"),
         };
         pill = new Border
         {
@@ -137,6 +135,8 @@ sealed class OverlayWindow : Window
     public void ApplySettings()
     {
         text.FontSize = settings.FontSize;
+        text.FontFamily = new FontFamily(string.IsNullOrWhiteSpace(settings.FontFamily) ? "Segoe UI" : settings.FontFamily);
+        text.FontWeight = settings.Bold ? FontWeights.Bold : FontWeights.Normal;
         text.MaxWidth = SystemParameters.WorkArea.Width * 0.7;
         var bg = Parse(settings.BackgroundColor, Colors.Black);
         bg.A = (byte)Math.Round(Math.Clamp(settings.BackgroundOpacity, 0, 1) * 255);

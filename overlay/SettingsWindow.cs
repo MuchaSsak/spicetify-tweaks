@@ -40,6 +40,29 @@ sealed class SettingsWindow : Window
     {
         var root = new StackPanel { Margin = new Thickness(18) };
 
+        root.Children.Add(Label("Font"));
+        var fonts = new ComboBox
+        {
+            MaxDropDownHeight = 320,
+            ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(VirtualizingStackPanel))),
+        };
+        foreach (var name in System.Linq.Enumerable.OrderBy(
+                     System.Linq.Enumerable.Select(Fonts.SystemFontFamilies, f => f.Source), n => n))
+            fonts.Items.Add(new ComboBoxItem { Content = name, FontFamily = new FontFamily(name) });
+        foreach (ComboBoxItem item in fonts.Items)
+            if ((string)item.Content == settings.FontFamily) { fonts.SelectedItem = item; break; }
+        fonts.SelectionChanged += (_, _) =>
+        {
+            if (fonts.SelectedItem is ComboBoxItem item) { settings.FontFamily = (string)item.Content; Apply(); }
+        };
+        root.Children.Add(fonts);
+
+        var bold = Check("Bold", settings.Bold);
+        bold.Margin = new Thickness(0, 6, 0, 0);
+        bold.Checked += (_, _) => { settings.Bold = true; Apply(); };
+        bold.Unchecked += (_, _) => { settings.Bold = false; Apply(); };
+        root.Children.Add(bold);
+
         root.Children.Add(Label("Font size"));
         var size = new Slider { Minimum = 14, Maximum = 72, Value = settings.FontSize, TickFrequency = 1, IsSnapToTickEnabled = true };
         size.ValueChanged += (_, e) => { settings.FontSize = e.NewValue; Apply(); };
@@ -79,6 +102,7 @@ sealed class SettingsWindow : Window
             settings.FontSize = d.FontSize; settings.TextColor = d.TextColor; settings.HighlightColor = d.HighlightColor;
             settings.BackgroundColor = d.BackgroundColor; settings.BackgroundOpacity = d.BackgroundOpacity;
             settings.FadeOnHover = d.FadeOnHover;
+            settings.FontFamily = d.FontFamily; settings.Bold = d.Bold;
             settings.AnchorX = null; settings.AnchorY = null;
             Apply();
             Content = null; Build(); // refresh controls

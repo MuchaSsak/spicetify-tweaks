@@ -8,6 +8,8 @@ namespace SubtitleOverlay;
 public sealed class Settings
 {
     public double FontSize { get; set; } = 30;
+    public string FontFamily { get; set; } = "Segoe UI";
+    public bool Bold { get; set; } = true;
     public string TextColor { get; set; } = "#FFFFFF";
     public string HighlightColor { get; set; } = "#1ED760";
     public string BackgroundColor { get; set; } = "#000000";

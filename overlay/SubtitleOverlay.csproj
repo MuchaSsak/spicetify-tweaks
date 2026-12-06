@@ -11,6 +11,8 @@
     <RootNamespace>SubtitleOverlay</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Version>1.0.0</Version>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
+    <Product>Subtitle Overlay</Product>
   </PropertyGroup>
 
 </Project>
