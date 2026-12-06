@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <rect width="640" height="360" rx="16" fill="#121212"/>
+  <g fill="none" stroke="#1ed760" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M150 140h50l70-55v190l-70-55h-50z" fill="#1ed760"/>
+    <path d="M320 135a70 70 0 0 1 0 90"/>
+    <path d="M360 100a120 120 0 0 1 0 160"/>
+    <path d="M400 65a170 170 0 0 1 0 230"/>
+  </g>
+  <text x="320" y="335" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle">Podcast Loud: quiet podcasts, louder</text>
+</svg>

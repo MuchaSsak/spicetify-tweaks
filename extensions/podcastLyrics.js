@@ -40,6 +40,8 @@
 .pl-line:hover{opacity:.7}
 .pl-line.past{opacity:.5}
 .pl-line.active{opacity:1;color:var(--spice-button,#1ed760)}
+.pl-line.active span{opacity:.45;transition:opacity .12s}
+.pl-line.active span.said{opacity:1}
 .pl-line.heading{font-size:13px;text-transform:uppercase;letter-spacing:.08em;opacity:.6}
 #pl-msg{padding:24px;opacity:.7;font-size:14px}
 `;
@@ -64,7 +66,13 @@
     panel.classList.toggle("open", v);
     button.active = v;
     if (v) {
+      const prev = body.children[activeIdx];
+      if (prev && lines) {
+        prev.classList.remove("active");
+        prev.textContent = lines[activeIdx].text;
+      }
       activeIdx = -1;
+      userScrollUntil = 0;
       tick();
     }
   }
@@ -90,7 +98,9 @@
       const isHeading = !!s.title && !s.text;
       const t = textOf(s).trim();
       if (!t) continue;
-      out.push({ ms, text: t, heading: isHeading });
+      const sent = s.text && s.text.sentence;
+      const words = sent && Array.isArray(sent.highlight) ? sent.highlight : null;
+      out.push({ ms, text: t, heading: isHeading, words });
     }
     out.sort((a, b) => a.ms - b.ms);
     return out.length ? out : null;
@@ -149,23 +159,47 @@
     return ans;
   }
 
+  // Split a line into word spans using Spotify's per-word timings.
+  function wordify(el, line) {
+    if (!line.words) return;
+    el.textContent = "";
+    let pos = 0;
+    for (const w of line.words) {
+      const span = document.createElement("span");
+      span.textContent = line.text.slice(pos, pos + w.numChars);
+      span.dataset.ms = w.startMs;
+      pos += w.numChars;
+      el.appendChild(span);
+    }
+    if (pos < line.text.length) el.appendChild(document.createTextNode(line.text.slice(pos)));
+  }
+
   function tick() {
     if (!open || !lines) return;
-    const idx = findIdx(S.Player.getProgress() + 150);
-    if (idx === activeIdx) return;
+    const now = S.Player.getProgress() + 150;
+    const idx = findIdx(now);
     const els = body.children;
-    if (activeIdx >= 0 && els[activeIdx]) els[activeIdx].classList.remove("active");
-    for (let i = 0; i < els.length; i++) els[i].classList.toggle("past", i < idx);
-    activeIdx = idx;
-    const el = els[idx];
-    if (el) {
-      el.classList.add("active");
-      if (Date.now() > userScrollUntil) {
-        body.scrollTop = el.offsetTop - body.clientHeight / 2 + el.clientHeight / 2;
+    if (idx !== activeIdx) {
+      const prev = els[activeIdx];
+      if (prev) {
+        prev.classList.remove("active");
+        prev.textContent = lines[activeIdx].text;
+      }
+      for (let i = 0; i < els.length; i++) els[i].classList.toggle("past", i < idx);
+      activeIdx = idx;
+      const el = els[idx];
+      if (el) {
+        el.classList.add("active");
+        wordify(el, lines[idx]);
+        if (Date.now() > userScrollUntil) {
+          body.scrollTop = el.offsetTop - body.clientHeight / 2 + el.clientHeight / 2;
+        }
       }
     }
+    const cur = els[activeIdx];
+    if (cur) for (const sp of cur.children) sp.classList.toggle("said", Number(sp.dataset.ms) <= now);
   }
-  setInterval(tick, 200);
+  setInterval(tick, 100);
 
   // ---------- track changes ----------
   async function onChange() {

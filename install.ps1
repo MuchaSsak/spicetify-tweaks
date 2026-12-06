@@ -9,4 +9,5 @@ Get-ChildItem $src -Filter *.js | ForEach-Object {
     spicetify config extensions $_.Name | Out-Null
     Write-Host "installed $($_.Name)"
 }
+$ErrorActionPreference = "Continue"  # spicetify prints progress to stderr
 spicetify apply

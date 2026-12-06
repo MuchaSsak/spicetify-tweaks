@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Podcast Lyrics",
+    "description": "Synced, clickable transcript for podcast episodes with word-by-word highlight (great for Philosophize This!). Uses Spotify's own transcripts.",
+    "preview": "assets/podcast-lyrics.png",
+    "main": "extensions/podcastLyrics.js",
+    "readme": "README.md",
+    "authors": [{ "name": "MuchaSsak", "url": "https://github.com/MuchaSsak" }],
+    "tags": ["podcast", "lyrics", "transcript"]
+  },
+  {
+    "name": "Podcast Loud",
+    "description": "Makes quiet podcasts louder: sets Spotify's volume level to Loud and balances podcast loudness while an episode plays, then restores your settings for music.",
+    "preview": "assets/podcast-loud.svg",
+    "main": "extensions/podcastLoud.js",
+    "readme": "README.md",
+    "authors": [{ "name": "MuchaSsak", "url": "https://github.com/MuchaSsak" }],
+    "tags": ["podcast", "volume", "loudness"]
+  }
+]
