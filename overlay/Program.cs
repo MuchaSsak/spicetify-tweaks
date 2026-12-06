@@ -1,0 +1,88 @@
+using System;
+using System.Drawing;
+using System.Threading;
+using System.Windows.Forms;
+using WpfApplication = System.Windows.Application;
+
+namespace SubtitleOverlay;
+
+static class Program
+{
+    [STAThread]
+    static void Main()
+    {
+        using var single = new Mutex(true, "SubtitleOverlay.SingleInstance", out bool first);
+        if (!first) return;
+
+        var app = new WpfApplication { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+        var settings = Settings.Load();
+        var overlay = new OverlayWindow(settings);
+        SettingsWindow? settingsWindow = null;
+
+        var toggleItem = new ToolStripMenuItem("Hide subtitles");
+        void Toggle()
+        {
+            overlay.UserHidden = !overlay.UserHidden;
+            toggleItem.Text = overlay.UserHidden ? "Show subtitles" : "Hide subtitles";
+        }
+        void OpenSettings()
+        {
+            if (settingsWindow != null) { settingsWindow.Activate(); return; }
+            settingsWindow = new SettingsWindow(settings, overlay);
+            settingsWindow.Closed += (_, _) => settingsWindow = null;
+            settingsWindow.Show();
+        }
+
+        overlay.ToggleRequested += Toggle;
+        toggleItem.Click += (_, _) => Toggle();
+
+        var menu = new ContextMenuStrip();
+        menu.Items.Add(toggleItem);
+        menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Exit", null, (_, _) => app.Shutdown());
+
+        using var tray = new NotifyIcon
+        {
+            Icon = MakeIcon(),
+            Text = "Subtitle Overlay (Ctrl+Alt+S)",
+            ContextMenuStrip = menu,
+            Visible = true,
+        };
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenSettings(); };
+
+        var server = new WsServer();
+        server.OnMessage += msg => overlay.Dispatcher.BeginInvoke(() =>
+        {
+            try { overlay.Handle(msg); } catch { /* ignore malformed */ }
+        });
+        server.OnDisconnect += () => overlay.Dispatcher.BeginInvoke(overlay.Clear);
+        try { server.Start(); }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Port {WsServer.Port} is busy, Subtitle Overlay can't start.\n{ex.Message}", "Subtitle Overlay");
+            return;
+        }
+
+        overlay.Show(); // creates the window handle + hotkey; it hides itself until a line arrives
+        app.Run();
+        tray.Visible = false;
+    }
+
+    /// <summary>Simple "CC" tray icon drawn at runtime (no binary assets).</summary>
+    static Icon MakeIcon()
+    {
+        using var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using var bg = new SolidBrush(Color.FromArgb(30, 215, 96));
+            g.FillRectangle(bg, 1, 5, 30, 22);
+            using var font = new Font("Segoe UI", 11, FontStyle.Bold, GraphicsUnit.Pixel);
+            using var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("CC", font, Brushes.Black, new RectangleF(0, 5, 32, 22), fmt);
+        }
+        return Icon.FromHandle(bmp.GetHicon());
+    }
+}

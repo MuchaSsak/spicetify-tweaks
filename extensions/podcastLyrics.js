@@ -201,6 +201,56 @@
   }
   setInterval(tick, 100);
 
+  // ---------- desktop subtitle overlay bridge (optional companion app) ----------
+  // Sends the current line to SubtitleOverlay.exe on ws://127.0.0.1:47823 if it is running.
+  let ws = null;
+  let sentKey = null;
+  let retryMs = 3000;
+  function connect() {
+    try {
+      ws = new WebSocket("ws://127.0.0.1:47823");
+    } catch (e) {
+      ws = null;
+    }
+    if (!ws) return setTimeout(connect, retryMs);
+    ws.onopen = () => {
+      retryMs = 3000;
+      sentKey = null;
+    };
+    ws.onclose = () => {
+      ws = null;
+      retryMs = Math.min(retryMs * 2, 30000);
+      setTimeout(connect, retryMs);
+    };
+    ws.onerror = () => {};
+  }
+  connect();
+
+  const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+  setInterval(() => {
+    if (!ws || ws.readyState !== 1) return;
+    if (!currentId || !lines) {
+      if (sentKey !== "clear") send({ type: "clear" });
+      sentKey = "clear";
+      return;
+    }
+    const ms = S.Player.getProgress() + 150;
+    const idx = findIdx(ms);
+    const key = currentId + ":" + idx;
+    if (key !== sentKey) {
+      sentKey = key;
+      const l = lines[idx];
+      if (!l || l.heading) send({ type: "clear" });
+      else
+        send({
+          type: "line",
+          text: l.text,
+          words: (l.words || []).map((w) => [Number(w.startMs), w.numChars]),
+        });
+    }
+    send({ type: "pos", ms, playing: S.Player.isPlaying() });
+  }, 250);
+
   // ---------- track changes ----------
   async function onChange() {
     const item = S.Player.data && S.Player.data.item;

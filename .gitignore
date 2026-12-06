@@ -22,3 +22,8 @@ dist/
 # Claude local files
 .claude/settings.local.json
 CLAUDE.local.md
+
+# .NET build output
+bin/
+obj/
+publish/
