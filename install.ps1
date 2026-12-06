@@ -81,7 +81,7 @@ if (-not $NoOverlay) {
             Write-Host "starts with Windows"
         }
         Start-Process $exe
-        Write-Host "running (tray icon CC, toggle Ctrl+Alt+S)"
+        Write-Host "running (tray icon CC; shortcuts in its Settings)"
     } else {
         Write-Host "build failed, see output above" -ForegroundColor Red
     }

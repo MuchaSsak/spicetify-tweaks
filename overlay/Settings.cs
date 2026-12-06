@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
@@ -16,6 +17,25 @@ public sealed class Settings
     public double BackgroundOpacity { get; set; } = 0.55;
     /// <summary>Make subtitles see-through while the mouse is over them.</summary>
     public bool FadeOnHover { get; set; } = false;
+    /// <summary>Global shortcuts: action id → "Ctrl+Alt+S" style text ("" = off).</summary>
+    public Dictionary<string, string> Hotkeys { get; set; } = DefaultHotkeys();
+
+    /// <summary>Action id, label shown in Settings, default keys.</summary>
+    public static readonly (string Id, string Label, string Keys)[] HotkeyActions =
+    {
+        ("toggle", "Show / hide subtitles", "Ctrl+Alt+S"),
+        ("settings", "Open settings", "Ctrl+Alt+O"),
+        ("bigger", "Bigger text", "Ctrl+Alt+OemPlus"),
+        ("smaller", "Smaller text", "Ctrl+Alt+OemMinus"),
+    };
+
+    public static Dictionary<string, string> DefaultHotkeys()
+    {
+        var d = new Dictionary<string, string>();
+        foreach (var a in HotkeyActions) d[a.Id] = a.Keys;
+        return d;
+    }
+
     /// <summary>Bottom-centre of the subtitles in screen DIPs; null = default spot.</summary>
     public double? AnchorX { get; set; }
     public double? AnchorY { get; set; }
@@ -29,7 +49,12 @@ public sealed class Settings
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+            {
+                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+                s.Hotkeys ??= new Dictionary<string, string>();
+                foreach (var a in HotkeyActions) s.Hotkeys.TryAdd(a.Id, a.Keys); // new actions get defaults
+                return s;
+            }
         }
         catch { /* corrupt file: fall back to defaults */ }
         return new Settings();

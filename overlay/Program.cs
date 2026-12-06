@@ -33,8 +33,17 @@ static class Program
             settingsWindow.Show();
         }
 
-        overlay.ToggleRequested += Toggle;
         toggleItem.Click += (_, _) => Toggle();
+        overlay.SourceInitialized += (_, _) => overlay.Keys!.Pressed += action =>
+        {
+            switch (action)
+            {
+                case "toggle": Toggle(); break;
+                case "settings": OpenSettings(); break;
+                case "bigger": overlay.ChangeFontSize(+2); break;
+                case "smaller": overlay.ChangeFontSize(-2); break;
+            }
+        };
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(toggleItem);
@@ -45,7 +54,7 @@ static class Program
         using var tray = new NotifyIcon
         {
             Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? MakeIcon(),
-            Text = "Subtitle Overlay (Ctrl+Alt+S)",
+            Text = "Subtitle Overlay",
             ContextMenuStrip = menu,
             Visible = true,
         };

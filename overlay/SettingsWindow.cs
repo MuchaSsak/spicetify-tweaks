@@ -1,6 +1,7 @@
 using System;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 
@@ -33,7 +34,14 @@ sealed class SettingsWindow : Window
         Foreground = Fg;
         Topmost = true;
         Build();
-        Closed += (_, _) => { overlay.SetMoveMode(false); settings.Save(); };
+        MaxHeight = SystemParameters.WorkArea.Height - 40;
+        PreviewKeyDown += OnKeyDown;
+        Closed += (_, _) =>
+        {
+            if (capturing != null) EndCapture();
+            overlay.SetMoveMode(false);
+            settings.Save();
+        };
     }
 
     void Build()
@@ -103,18 +111,94 @@ sealed class SettingsWindow : Window
             settings.BackgroundColor = d.BackgroundColor; settings.BackgroundOpacity = d.BackgroundOpacity;
             settings.FadeOnHover = d.FadeOnHover;
             settings.FontFamily = d.FontFamily; settings.Bold = d.Bold;
+            settings.Hotkeys = Settings.DefaultHotkeys();
+            overlay.Keys?.RegisterAll(settings.Hotkeys);
             settings.AnchorX = null; settings.AnchorY = null;
             Apply();
             Content = null; Build(); // refresh controls
         };
         root.Children.Add(reset);
 
+        root.Children.Add(Label("Shortcuts (click one, then press new keys)"));
+        keyButtons.Clear();
+        foreach (var a in Settings.HotkeyActions)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+            var btn = new Button { MinWidth = 140, Padding = new Thickness(6, 2, 6, 2) };
+            DockPanel.SetDock(btn, Dock.Right);
+            row.Children.Add(btn);
+            row.Children.Add(new TextBlock { Text = a.Label, Foreground = Fg, VerticalAlignment = VerticalAlignment.Center });
+            var id = a.Id;
+            btn.Click += (_, _) => StartCapture(id, btn);
+            keyButtons[id] = btn;
+            root.Children.Add(row);
+        }
+        RefreshKeyButtons();
         root.Children.Add(new TextBlock
         {
-            Text = "Show / hide anytime: Ctrl + Alt + S",
-            Foreground = Muted, FontSize = 11, Margin = new Thickness(0, 12, 0, 0),
+            Text = "Esc cancels, Delete turns a shortcut off.",
+            Foreground = Muted, FontSize = 11, Margin = new Thickness(0, 4, 0, 0),
         });
-        Content = root;
+
+        Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    // ---------- shortcut capture ----------
+
+    readonly System.Collections.Generic.Dictionary<string, Button> keyButtons = new();
+    string? capturing;
+
+    void StartCapture(string id, Button btn)
+    {
+        overlay.Keys?.UnregisterAll(); // so the current combos reach this window
+        capturing = id;
+        RefreshKeyButtons();
+        btn.Content = "Press keys…";
+        Activate();
+        btn.Focus();
+    }
+
+    void OnKeyDown(object sender, KeyEventArgs e)
+    {
+        if (capturing == null) return;
+        e.Handled = true;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) return; // wait for the real key
+
+        if (key == Key.Escape) { EndCapture(); return; }
+        if (key is Key.Delete or Key.Back) { settings.Hotkeys[capturing] = ""; EndCapture(); return; }
+
+        var mods = Keyboard.Modifiers;
+        if (mods == ModifierKeys.None)
+        {
+            keyButtons[capturing].Content = "Add Ctrl / Alt / Shift";
+            return;
+        }
+        var text = Hotkeys.Format(mods, key);
+        foreach (var other in settings.Hotkeys.Keys)  // one combo = one action
+            if (other != capturing && settings.Hotkeys[other] == text) settings.Hotkeys[other] = "";
+        settings.Hotkeys[capturing] = text;
+        EndCapture();
+    }
+
+    void EndCapture()
+    {
+        capturing = null;
+        overlay.Keys?.RegisterAll(settings.Hotkeys);
+        settings.Save();
+        RefreshKeyButtons();
+    }
+
+    void RefreshKeyButtons()
+    {
+        foreach (var (id, btn) in keyButtons)
+        {
+            settings.Hotkeys.TryGetValue(id, out var keys);
+            bool taken = overlay.Keys?.Failed.Contains(id) == true;
+            btn.Content = Hotkeys.Display(keys) + (taken ? "  (used by another app)" : "");
+            btn.Foreground = taken ? Brushes.OrangeRed : Brushes.Black;
+        }
     }
 
     void Apply()

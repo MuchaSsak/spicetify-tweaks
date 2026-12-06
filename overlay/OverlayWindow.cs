@@ -14,9 +14,6 @@ namespace SubtitleOverlay;
 /// <summary>Borderless, click-through, always-on-top subtitle bar.</summary>
 sealed class OverlayWindow : Window
 {
-    const int HotkeyId = 1;
-    const uint VK_S = 0x53;
-
     readonly Settings settings;
     readonly Border pill;
     readonly TextBlock text;
@@ -33,8 +30,6 @@ sealed class OverlayWindow : Window
     bool userHidden;
     bool moveMode;
     double opacity = 1;
-
-    public event Action? ToggleRequested;
 
     public OverlayWindow(Settings settings)
     {
@@ -89,21 +84,27 @@ sealed class OverlayWindow : Window
 
     protected override void OnSourceInitialized(EventArgs e)
     {
-        base.OnSourceInitialized(e);
         hwnd = new WindowInteropHelper(this).Handle;
         SetClickThrough(true);
-        Native.RegisterHotKey(hwnd, HotkeyId, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, VK_S);
-        HwndSource.FromHwnd(hwnd).AddHook((IntPtr h, int msg, IntPtr wp, IntPtr lp, ref bool handled) =>
-        {
-            if (msg == Native.WM_HOTKEY && wp.ToInt32() == HotkeyId) { ToggleRequested?.Invoke(); handled = true; }
-            return IntPtr.Zero;
-        });
+        Keys = new Hotkeys(hwnd);
+        Keys.RegisterAll(settings.Hotkeys);
+        base.OnSourceInitialized(e); // raises SourceInitialized: Keys is ready for listeners
     }
 
     protected override void OnClosed(EventArgs e)
     {
-        if (hwnd != IntPtr.Zero) Native.UnregisterHotKey(hwnd, HotkeyId);
+        Keys?.UnregisterAll();
         base.OnClosed(e);
+    }
+
+    /// <summary>Global shortcuts (created with the window handle).</summary>
+    public Hotkeys? Keys { get; private set; }
+
+    public void ChangeFontSize(double delta)
+    {
+        settings.FontSize = Math.Clamp(settings.FontSize + delta, 14, 72);
+        ApplySettings();
+        settings.Save();
     }
 
     void SetClickThrough(bool on)
