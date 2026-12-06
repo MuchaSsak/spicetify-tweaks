@@ -17,6 +17,8 @@ public sealed class Settings
     public double BackgroundOpacity { get; set; } = 0.55;
     /// <summary>Make subtitles see-through while the mouse is over them.</summary>
     public bool FadeOnHover { get; set; } = false;
+    /// <summary>Listen to Spotify's audio to keep text aligned (fixes ad-shifted transcripts).</summary>
+    public bool AutoSync { get; set; } = true;
     /// <summary>Global shortcuts: action id → "Ctrl+Alt+S" style text ("" = off).</summary>
     public Dictionary<string, string> Hotkeys { get; set; } = DefaultHotkeys();
 
@@ -27,6 +29,8 @@ public sealed class Settings
         ("settings", "Open settings", "Ctrl+Alt+O"),
         ("bigger", "Bigger text", "Ctrl+Alt+OemPlus"),
         ("smaller", "Smaller text", "Ctrl+Alt+OemMinus"),
+        ("earlier", "Subtitles earlier (0.5 s)", "Ctrl+Alt+OemOpenBrackets"),
+        ("later", "Subtitles later (0.5 s)", "Ctrl+Alt+OemCloseBrackets"),
     };
 
     public static Dictionary<string, string> DefaultHotkeys()

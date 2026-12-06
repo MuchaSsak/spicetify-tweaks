@@ -15,4 +15,8 @@
     <Product>Subtitle Overlay</Product>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Vosk" Version="0.3.38" />
+  </ItemGroup>
+
 </Project>

@@ -103,6 +103,7 @@
       out.push({ ms, text: t, heading: isHeading, words });
     }
     out.sort((a, b) => a.ms - b.ms);
+    out.language = (json && json.language) || "en";
     return out.length ? out : null;
   }
 
@@ -141,7 +142,7 @@
       p.textContent = l.text;
       p.dataset.i = i;
       p.onclick = () => {
-        S.Player.seek(l.ms);
+        S.Player.seek(Math.max(0, l.ms + syncOffset()));
         userScrollUntil = 0;
       };
       frag.appendChild(p);
@@ -191,7 +192,7 @@
 
   function tick() {
     if (!open || !lines) return;
-    const now = position() + 150;
+    const now = position() - syncOffset() + 150;
     const idx = findIdx(now);
     const els = body.children;
     if (idx !== activeIdx) {
@@ -222,6 +223,11 @@
   // when Spotify is in the background and Chromium throttles this page's timers.
   let ws = null;
   let sentTranscript = null;
+  const offsets = new Map(); // episodeId -> { ms, status } from the overlay's auto-sync
+  function syncOffset() {
+    const o = currentId && offsets.get(currentId);
+    return o ? o.ms : 0;
+  }
   let retryMs = 3000;
   function connect() {
     try {
@@ -241,6 +247,13 @@
       setTimeout(connect, retryMs);
     };
     ws.onerror = () => {};
+    ws.onmessage = (e) => {
+      // overlay measured how far the audio is ahead of the transcript (ads) -> use it here too
+      try {
+        const m = JSON.parse(e.data);
+        if (m.type === "offset") offsets.set(m.id, { ms: Number(m.ms) || 0, status: m.status });
+      } catch (err) {}
+    };
   }
   connect();
 
@@ -255,6 +268,7 @@
         send({
           type: "transcript",
           id,
+          language: lines.language || "en",
           lines: lines
             .filter((l) => !l.heading)
             .map((l) => ({

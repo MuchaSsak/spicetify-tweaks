@@ -20,11 +20,18 @@ sealed class SettingsWindow : Window
 
     readonly Settings settings;
     readonly OverlayWindow overlay;
+    readonly AutoSync sync;
+    readonly TextBlock syncStatus = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(22, 2, 0, 0) };
 
-    public SettingsWindow(Settings settings, OverlayWindow overlay)
+    public SettingsWindow(Settings settings, OverlayWindow overlay, AutoSync sync)
     {
         this.settings = settings;
         this.overlay = overlay;
+        this.sync = sync;
+        var statusTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        statusTimer.Tick += (_, _) => syncStatus.Text = sync.Enabled ? sync.StatusText : "Off";
+        statusTimer.Start();
+        Closed += (_, _) => statusTimer.Stop();
         Title = "Subtitle Overlay";
         Width = 340;
         SizeToContent = SizeToContent.Height;
@@ -88,6 +95,15 @@ sealed class SettingsWindow : Window
         bg.ValueChanged += (_, e) => { settings.BackgroundOpacity = e.NewValue; Apply(); };
         root.Children.Add(bg);
 
+        var auto = Check("Auto-sync by listening to Spotify (fixes ads shifting the text)", settings.AutoSync);
+        auto.Checked += (_, _) => { settings.AutoSync = sync.Enabled = true; settings.Save(); };
+        auto.Unchecked += (_, _) => { settings.AutoSync = sync.Enabled = false; settings.Save(); };
+        root.Children.Add(auto);
+        syncStatus.Foreground = Muted;
+        syncStatus.Text = sync.Enabled ? sync.StatusText : "Off";
+        if (syncStatus.Parent is Panel old) old.Children.Remove(syncStatus);
+        root.Children.Add(syncStatus);
+
         var fade = Check("Fade when mouse is over subtitles", settings.FadeOnHover);
         fade.Checked += (_, _) => { settings.FadeOnHover = true; settings.Save(); };
         fade.Unchecked += (_, _) => { settings.FadeOnHover = false; settings.Save(); };
@@ -110,6 +126,7 @@ sealed class SettingsWindow : Window
             settings.FontSize = d.FontSize; settings.TextColor = d.TextColor; settings.HighlightColor = d.HighlightColor;
             settings.BackgroundColor = d.BackgroundColor; settings.BackgroundOpacity = d.BackgroundOpacity;
             settings.FadeOnHover = d.FadeOnHover;
+            settings.AutoSync = sync.Enabled = d.AutoSync;
             settings.FontFamily = d.FontFamily; settings.Bold = d.Bold;
             settings.Hotkeys = Settings.DefaultHotkeys();
             overlay.Keys?.RegisterAll(settings.Hotkeys);

@@ -93,6 +93,7 @@ sealed class Hotkeys
     public static string Display(string? text)
     {
         if (!TryParse(text, out _, out _)) return "Off";
-        return text!.Replace("OemPlus", "=").Replace("OemMinus", "-").Replace("+", " + ");
+        return text!.Replace("+", " + ").Replace("OemPlus", "=").Replace("OemMinus", "-")
+            .Replace("OemOpenBrackets", "[").Replace("OemCloseBrackets", "]");
     }
 }

@@ -63,8 +63,7 @@ if (-not $NoOverlay) {
     $out = Join-Path $env:LOCALAPPDATA "SubtitleOverlay"
     $exe = Join-Path $out "SubtitleOverlay.exe"
     Get-Process SubtitleOverlay -ErrorAction SilentlyContinue | Stop-Process -Force
-    dotnet publish (Join-Path $PSScriptRoot "overlay") -c Release -o $out `
-        -p:PublishSingleFile=true --self-contained false -nologo -v q
+    dotnet publish (Join-Path $PSScriptRoot "overlay") -c Release -o $out --self-contained false -nologo -v q
     if (Test-Path $exe) {
         # Start Menu shortcut (searchable as "Subtitle Overlay")
         $lnk = Join-Path ([Environment]::GetFolderPath("Programs")) "Subtitle Overlay.lnk"

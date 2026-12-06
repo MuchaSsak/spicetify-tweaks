@@ -23,9 +23,30 @@ sealed class WsServer
     public event Action<string>? OnMessage;
     /// <summary>Raised when the last connected Spotify page goes away (Spotify closed).</summary>
     public event Action? OnAllDisconnected;
+    /// <summary>Raised when a Spotify page connects.</summary>
+    public event Action? OnConnected;
 
     int connected;
     TcpListener? listener;
+    readonly System.Collections.Generic.List<NetworkStream> clients = new();
+
+    /// <summary>Send a text message to every connected Spotify page.</summary>
+    public void Broadcast(string text)
+    {
+        var data = Encoding.UTF8.GetBytes(text);
+        byte[] head = data.Length < 126 ? new byte[] { 0x81, (byte)data.Length }
+            : data.Length < 65536 ? new byte[] { 0x81, 126, (byte)(data.Length >> 8), (byte)data.Length }
+            : throw new ArgumentException("message too long");
+        var frame = new byte[head.Length + data.Length];
+        head.CopyTo(frame, 0);
+        data.CopyTo(frame, head.Length);
+        NetworkStream[] targets;
+        lock (clients) targets = clients.ToArray();
+        foreach (var s in targets)
+        {
+            try { lock (s) s.Write(frame); } catch { }
+        }
+    }
 
     public void Start()
     {
@@ -49,11 +70,12 @@ sealed class WsServer
     async Task Handle(TcpClient client)
     {
         bool upgraded = false;
+        NetworkStream? stream = null;
         using (client)
         {
             try
             {
-                var stream = client.GetStream();
+                stream = client.GetStream();
                 var request = await ReadHeaders(stream);
                 if (request == null) return;
 
@@ -79,13 +101,19 @@ sealed class WsServer
                     $"Sec-WebSocket-Accept: {accept}\r\n\r\n");
                 upgraded = true;
                 Interlocked.Increment(ref connected);
+                lock (clients) clients.Add(stream);
+                OnConnected?.Invoke();
 
                 await ReadFrames(stream);
             }
             catch (Exception) { /* connection dropped or bad frame: just close it */ }
             finally
             {
-                if (upgraded && Interlocked.Decrement(ref connected) == 0) OnAllDisconnected?.Invoke();
+                if (upgraded)
+                {
+                    lock (clients) clients.Remove(stream!);
+                    if (Interlocked.Decrement(ref connected) == 0) OnAllDisconnected?.Invoke();
+                }
             }
         }
     }

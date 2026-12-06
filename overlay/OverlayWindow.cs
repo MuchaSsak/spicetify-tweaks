@@ -25,11 +25,12 @@ sealed class OverlayWindow : Window
     Line[] transcript = Array.Empty<Line>();
     int lineIdx = -1;
 
-    // playback clock: last known position + local elapsed time * speed
-    long posMs;
+    // playback clock (audio time) + auto-sync offset (audio time - transcript time)
+    readonly PlaybackClock clock;
+    readonly AutoSync sync;
+    readonly Dictionary<string, double> offsets = new(); // remembered per episode
+    string? transcriptId;
     bool playing;
-    double speed = 1;
-    readonly System.Diagnostics.Stopwatch sincePos = System.Diagnostics.Stopwatch.StartNew();
     DateTime pausedSince = DateTime.UtcNow;
     bool hasLine;
     const long LeadMs = 150; // show words a hair early, feels more in sync
@@ -38,9 +39,11 @@ sealed class OverlayWindow : Window
     bool moveMode;
     double opacity = 1;
 
-    public OverlayWindow(Settings settings)
+    public OverlayWindow(Settings settings, PlaybackClock clock, AutoSync sync)
     {
         this.settings = settings;
+        this.clock = clock;
+        this.sync = sync;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -161,15 +164,16 @@ sealed class OverlayWindow : Window
         switch (root.GetProperty("type").GetString())
         {
             case "transcript":
-                LoadTranscript(root.GetProperty("lines"));
+                LoadTranscript(root.GetProperty("id").GetString() ?? "",
+                    root.TryGetProperty("language", out var lang) ? lang.GetString() ?? "en" : "en",
+                    root.GetProperty("lines"));
                 break;
             case "state":
-                posMs = (long)root.GetProperty("ms").GetDouble();
-                speed = root.TryGetProperty("speed", out var sp) && sp.GetDouble() > 0 ? sp.GetDouble() : 1;
+                double speed = root.TryGetProperty("speed", out var sp) && sp.GetDouble() > 0 ? sp.GetDouble() : 1;
                 bool nowPlaying = root.GetProperty("playing").GetBoolean();
                 if (playing && !nowPlaying) pausedSince = DateTime.UtcNow;
                 playing = nowPlaying;
-                sincePos.Restart();
+                clock.Update((long)root.GetProperty("ms").GetDouble(), nowPlaying, speed);
                 break;
             case "clear":
                 Clear();
@@ -179,13 +183,21 @@ sealed class OverlayWindow : Window
 
     public void Clear()
     {
+        if (transcriptId != null) offsets[transcriptId] = sync.OffsetMs;
+        transcriptId = null;
         transcript = Array.Empty<Line>();
         lineIdx = -1;
         ShowLine(null);
+        sync.ClearTranscript();
     }
 
-    void LoadTranscript(JsonElement lines)
+    /// <summary>Episode id + current offset, for the Spotify panel.</summary>
+    public string? TranscriptId => transcriptId;
+
+    void LoadTranscript(string id, string language, JsonElement lines)
     {
+        if (transcriptId != null) offsets[transcriptId] = sync.OffsetMs;
+        transcriptId = id;
         var list = new List<Line>();
         foreach (var l in lines.EnumerateArray())
         {
@@ -199,6 +211,8 @@ sealed class OverlayWindow : Window
         transcript = list.ToArray();
         lineIdx = -1;
         ShowLine(null);
+        sync.SetTranscript(id, language, Array.ConvertAll(transcript, l => (l.Ms, l.Text, l.Words)),
+            offsets.TryGetValue(id, out var o) ? o : null);
     }
 
     // ---------- rendering ----------
@@ -260,7 +274,8 @@ sealed class OverlayWindow : Window
         { Foreground = new SolidColorBrush(Parse(settings.TextColor, Colors.White)) });
     }
 
-    long NowMs() => (playing ? posMs + (long)(sincePos.ElapsedMilliseconds * speed) : posMs) + LeadMs;
+    /// <summary>Current position on the transcript's timeline.</summary>
+    long NowMs() => clock.AudioMs - (long)sync.OffsetMs + LeadMs;
 
     void Recolor(bool force = false)
     {
@@ -290,7 +305,7 @@ sealed class OverlayWindow : Window
         }
 
         bool stale = !playing && (DateTime.UtcNow - pausedSince).TotalSeconds > 5;
-        bool visible = !userHidden && (moveMode || (hasLine && !stale));
+        bool visible = !userHidden && (moveMode || (hasLine && !stale && sync.ShouldShow));
         if (visible && !IsVisible) Show();
         else if (!visible && IsVisible) Hide();
         if (!visible) return;

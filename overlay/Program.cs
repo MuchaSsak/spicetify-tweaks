@@ -16,7 +16,9 @@ static class Program
 
         var app = new WpfApplication { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
         var settings = Settings.Load();
-        var overlay = new OverlayWindow(settings);
+        var clock = new PlaybackClock();
+        var sync = new AutoSync(clock) { Enabled = settings.AutoSync };
+        var overlay = new OverlayWindow(settings, clock, sync);
         SettingsWindow? settingsWindow = null;
 
         var toggleItem = new ToolStripMenuItem("Hide subtitles");
@@ -28,7 +30,7 @@ static class Program
         void OpenSettings()
         {
             if (settingsWindow != null) { settingsWindow.Activate(); return; }
-            settingsWindow = new SettingsWindow(settings, overlay);
+            settingsWindow = new SettingsWindow(settings, overlay, sync);
             settingsWindow.Closed += (_, _) => settingsWindow = null;
             settingsWindow.Show();
         }
@@ -42,6 +44,8 @@ static class Program
                 case "settings": OpenSettings(); break;
                 case "bigger": overlay.ChangeFontSize(+2); break;
                 case "smaller": overlay.ChangeFontSize(-2); break;
+                case "earlier": sync.Nudge(-500); break; // text sooner = smaller offset
+                case "later": sync.Nudge(+500); break;
             }
         };
 
@@ -66,6 +70,19 @@ static class Program
             try { overlay.Handle(msg); } catch { /* ignore malformed */ }
         });
         server.OnAllDisconnected += () => overlay.Dispatcher.BeginInvoke(overlay.Clear);
+        server.OnConnected += () => sync.EnsureCapture(); // (re)attach to Spotify's audio
+
+        // tell Spotify's panel the measured offset so both views agree
+        sync.Changed += () => overlay.Dispatcher.BeginInvoke(() =>
+        {
+            tray.Text = ("Subtitle Overlay: " + sync.StatusText) is var t && t.Length > 63 ? t[..63] : t;
+            var id = overlay.TranscriptId;
+            if (id != null)
+                server.Broadcast(System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    type = "offset", id, ms = Math.Round(sync.OffsetMs), status = sync.Status.ToString(),
+                }));
+        });
         try { server.Start(); }
         catch (Exception ex)
         {
