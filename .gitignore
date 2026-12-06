@@ -1,0 +1,24 @@
+# OS / editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Secrets / local config (never commit)
+.env
+.env.*
+*.pem
+*.key
+secrets*
+config-xpui.ini
+
+# Node / build leftovers
+node_modules/
+dist/
+*.log
+
+# Claude local files
+.claude/settings.local.json
+CLAUDE.local.md
