@@ -65,7 +65,7 @@ static class Program
         {
             try { overlay.Handle(msg); } catch { /* ignore malformed */ }
         });
-        server.OnDisconnect += () => overlay.Dispatcher.BeginInvoke(overlay.Clear);
+        server.OnAllDisconnected += () => overlay.Dispatcher.BeginInvoke(overlay.Clear);
         try { server.Start(); }
         catch (Exception ex)
         {

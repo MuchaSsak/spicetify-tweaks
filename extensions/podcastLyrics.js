@@ -59,7 +59,7 @@
   body.addEventListener("wheel", () => (userScrollUntil = Date.now() + 4000), { passive: true });
   body.addEventListener("touchmove", () => (userScrollUntil = Date.now() + 4000), { passive: true });
 
-  const button = new S.Topbar.Button("Podcast transcript", ICON, () => setOpen(!open), true);
+  const button = new S.Topbar.Button("Podcast transcript (Ctrl+Shift+T)", ICON, () => setOpen(!open), false);
 
   function setOpen(v) {
     open = v;
@@ -174,9 +174,24 @@
     if (pos < line.text.length) el.appendChild(document.createTextNode(line.text.slice(pos)));
   }
 
+  // Playback position in ms, honouring podcast speed (getProgress() assumes 1x).
+  function speed() {
+    const d = S.Player.data;
+    const s = d && Number(d.speed);
+    return s > 0 ? s : 1;
+  }
+  function position() {
+    const d = S.Player.data;
+    if (d && typeof d.positionAsOfTimestamp === "number" && typeof d.timestamp === "number") {
+      if (!S.Player.isPlaying()) return d.positionAsOfTimestamp;
+      return d.positionAsOfTimestamp + (Date.now() - d.timestamp) * speed();
+    }
+    return S.Player.getProgress();
+  }
+
   function tick() {
     if (!open || !lines) return;
-    const now = S.Player.getProgress() + 150;
+    const now = position() + 150;
     const idx = findIdx(now);
     const els = body.children;
     if (idx !== activeIdx) {
@@ -202,9 +217,11 @@
   setInterval(tick, 100);
 
   // ---------- desktop subtitle overlay bridge (optional companion app) ----------
-  // Sends the current line to SubtitleOverlay.exe on ws://127.0.0.1:47823 if it is running.
+  // Sends the whole transcript once to SubtitleOverlay.exe (ws://127.0.0.1:47823), then only
+  // play / pause / seek / speed changes. The overlay runs its own clock, so it stays in sync even
+  // when Spotify is in the background and Chromium throttles this page's timers.
   let ws = null;
-  let sentKey = null;
+  let sentTranscript = null;
   let retryMs = 3000;
   function connect() {
     try {
@@ -215,7 +232,8 @@
     if (!ws) return setTimeout(connect, retryMs);
     ws.onopen = () => {
       retryMs = 3000;
-      sentKey = null;
+      sentTranscript = null;
+      sync();
     };
     ws.onclose = () => {
       ws = null;
@@ -227,29 +245,33 @@
   connect();
 
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
-  setInterval(() => {
+  function sync() {
     if (!ws || ws.readyState !== 1) return;
-    if (!currentId || !lines) {
-      if (sentKey !== "clear") send({ type: "clear" });
-      sentKey = "clear";
-      return;
-    }
-    const ms = S.Player.getProgress() + 150;
-    const idx = findIdx(ms);
-    const key = currentId + ":" + idx;
-    if (key !== sentKey) {
-      sentKey = key;
-      const l = lines[idx];
-      if (!l || l.heading) send({ type: "clear" });
+    const id = lines ? currentId : null;
+    if (id !== sentTranscript) {
+      sentTranscript = id;
+      if (!id) send({ type: "clear" });
       else
         send({
-          type: "line",
-          text: l.text,
-          words: (l.words || []).map((w) => [Number(w.startMs), w.numChars]),
+          type: "transcript",
+          id,
+          lines: lines
+            .filter((l) => !l.heading)
+            .map((l) => ({
+              ms: l.ms,
+              text: l.text,
+              words: (l.words || []).map((w) => [Number(w.startMs), w.numChars]),
+            })),
         });
     }
-    send({ type: "pos", ms, playing: S.Player.isPlaying() });
-  }, 250);
+    if (id) send({ type: "state", ms: Math.round(position()), playing: S.Player.isPlaying(), speed: speed() });
+  }
+  setInterval(sync, 1000); // heartbeat; may slow down in background, that's fine
+  S.Player.addEventListener("onplaypause", sync);
+  try {
+    // fires on seek / pause / speed change, also while Spotify is in the background
+    S.Platform.PlayerAPI._events.addListener("update", sync);
+  } catch (e) {}
 
   // ---------- track changes ----------
   async function onChange() {
@@ -262,21 +284,38 @@
     head.textContent = isEpisode ? item.name || "Transcript" : "Transcript";
     if (!isEpisode) {
       lines = null;
-      button.disabled = true;
-      if (open) setOpen(false);
       render();
+      sync();
       return;
     }
-    button.disabled = false;
     lines = undefined;
     render();
+    sync();
     const res = await fetchTranscript(id);
     if (id !== currentId) return;
     lines = res;
     render();
+    sync();
   }
 
   S.Player.addEventListener("songchange", onChange);
   onChange();
+
+  // ---------- extra ways to open the panel ----------
+  try {
+    new S.Playbar.Button("Podcast transcript", ICON, () => setOpen(!open), false, false, true);
+  } catch (e) {}
+  // Ctrl+Shift+T (plain listener: Spicetify.Keyboard doesn't fire in current Spotify builds)
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === "KeyT") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(!open);
+      }
+    },
+    true
+  );
   window.__podcastLyrics = { fetchTranscript, parse, ENDPOINT };
 })();

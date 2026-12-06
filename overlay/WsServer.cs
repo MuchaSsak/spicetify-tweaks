@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace SubtitleOverlay;
@@ -17,27 +18,37 @@ sealed class WsServer
     public const int Port = 47823;
     const string AllowedOrigin = "https://xpui.app.spotify.com";
     const string Guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    const int MaxPayload = 1 << 20;
+    const int MaxPayload = 16 << 20; // whole transcripts can be a few hundred KB
 
     public event Action<string>? OnMessage;
-    public event Action? OnDisconnect;
+    /// <summary>Raised when the last connected Spotify page goes away (Spotify closed).</summary>
+    public event Action? OnAllDisconnected;
+
+    int connected;
+    TcpListener? listener;
 
     public void Start()
     {
-        var listener = new TcpListener(IPAddress.Loopback, Port);
+        listener = new TcpListener(IPAddress.Loopback, Port);
         listener.Start();
         _ = Task.Run(async () =>
         {
             while (true)
             {
-                var client = await listener.AcceptTcpClientAsync();
-                _ = Task.Run(() => Handle(client));
+                try
+                {
+                    var client = await listener.AcceptTcpClientAsync();
+                    _ = Task.Run(() => Handle(client));
+                }
+                catch (ObjectDisposedException) { return; }
+                catch { await Task.Delay(500); } // keep listening no matter what
             }
         });
     }
 
     async Task Handle(TcpClient client)
     {
+        bool upgraded = false;
         using (client)
         {
             try
@@ -66,12 +77,16 @@ sealed class WsServer
                 await Write(stream,
                     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                     $"Sec-WebSocket-Accept: {accept}\r\n\r\n");
+                upgraded = true;
+                Interlocked.Increment(ref connected);
 
                 await ReadFrames(stream);
             }
-            catch (IOException) { }
-            catch (SocketException) { }
-            finally { OnDisconnect?.Invoke(); }
+            catch (Exception) { /* connection dropped or bad frame: just close it */ }
+            finally
+            {
+                if (upgraded && Interlocked.Decrement(ref connected) == 0) OnAllDisconnected?.Invoke();
+            }
         }
     }
 
@@ -93,9 +108,11 @@ sealed class WsServer
     async Task ReadFrames(NetworkStream s)
     {
         var head = new byte[14];
+        var message = new MemoryStream(); // big messages arrive split into continuation frames
         while (true)
         {
             await ReadExact(s, head, 2);
+            bool fin = (head[0] & 0x80) != 0;
             int opcode = head[0] & 0x0F;
             bool masked = (head[1] & 0x80) != 0;
             long len = head[1] & 0x7F;
@@ -116,7 +133,17 @@ sealed class WsServer
 
             switch (opcode)
             {
-                case 0x1: OnMessage?.Invoke(Encoding.UTF8.GetString(data)); break;
+                case 0x1: // text (first or only frame)
+                case 0x0: // continuation
+                    if (opcode == 0x1) message.SetLength(0);
+                    message.Write(data);
+                    if (message.Length > MaxPayload) return;
+                    if (fin)
+                    {
+                        OnMessage?.Invoke(Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length));
+                        message.SetLength(0);
+                    }
+                    break;
                 case 0x8: return; // close
                 case 0x9: // ping -> pong
                     var pong = new byte[2 + data.Length];

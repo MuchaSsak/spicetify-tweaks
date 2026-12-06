@@ -20,12 +20,19 @@ sealed class OverlayWindow : Window
     readonly List<(long ms, Run run)> words = new();
     IntPtr hwnd;
 
-    // playback clock, fed by the extension
+    // whole transcript of the current episode, sent once by the extension
+    sealed record Line(long Ms, string Text, (long Ms, int Len)[] Words);
+    Line[] transcript = Array.Empty<Line>();
+    int lineIdx = -1;
+
+    // playback clock: last known position + local elapsed time * speed
     long posMs;
     bool playing;
-    DateTime posAt = DateTime.UtcNow;
+    double speed = 1;
+    readonly System.Diagnostics.Stopwatch sincePos = System.Diagnostics.Stopwatch.StartNew();
     DateTime pausedSince = DateTime.UtcNow;
     bool hasLine;
+    const long LeadMs = 150; // show words a hair early, feels more in sync
 
     bool userHidden;
     bool moveMode;
@@ -153,15 +160,16 @@ sealed class OverlayWindow : Window
         var root = doc.RootElement;
         switch (root.GetProperty("type").GetString())
         {
-            case "line":
-                SetLine(root.GetProperty("text").GetString() ?? "", root.TryGetProperty("words", out var w) ? w : default);
+            case "transcript":
+                LoadTranscript(root.GetProperty("lines"));
                 break;
-            case "pos":
-                posMs = root.GetProperty("ms").GetInt64();
+            case "state":
+                posMs = (long)root.GetProperty("ms").GetDouble();
+                speed = root.TryGetProperty("speed", out var sp) && sp.GetDouble() > 0 ? sp.GetDouble() : 1;
                 bool nowPlaying = root.GetProperty("playing").GetBoolean();
                 if (playing && !nowPlaying) pausedSince = DateTime.UtcNow;
                 playing = nowPlaying;
-                posAt = DateTime.UtcNow;
+                sincePos.Restart();
                 break;
             case "clear":
                 Clear();
@@ -171,37 +179,74 @@ sealed class OverlayWindow : Window
 
     public void Clear()
     {
-        hasLine = false;
-        words.Clear();
-        text.Inlines.Clear();
-        if (moveMode) ShowPlaceholder();
+        transcript = Array.Empty<Line>();
+        lineIdx = -1;
+        ShowLine(null);
+    }
+
+    void LoadTranscript(JsonElement lines)
+    {
+        var list = new List<Line>();
+        foreach (var l in lines.EnumerateArray())
+        {
+            var w = new List<(long, int)>();
+            if (l.TryGetProperty("words", out var words) && words.ValueKind == JsonValueKind.Array)
+                foreach (var item in words.EnumerateArray())
+                    w.Add(((long)item[0].GetDouble(), item[1].GetInt32()));
+            list.Add(new Line((long)l.GetProperty("ms").GetDouble(), l.GetProperty("text").GetString() ?? "", w.ToArray()));
+        }
+        list.Sort((a, b) => a.Ms.CompareTo(b.Ms));
+        transcript = list.ToArray();
+        lineIdx = -1;
+        ShowLine(null);
     }
 
     // ---------- rendering ----------
 
-    void SetLine(string line, JsonElement wordTimes)
+    /// <summary>Index of the line being spoken at <paramref name="ms"/>, or -1.</summary>
+    int FindLine(long ms)
     {
-        hasLine = true;
+        int lo = 0, hi = transcript.Length - 1, ans = -1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (transcript[mid].Ms <= ms) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        return ans;
+    }
+
+    /// <summary>When a line is finished: its last word + a short grace, capped by the next line.</summary>
+    long LineEnd(int i)
+    {
+        var l = transcript[i];
+        long lastWord = l.Words.Length > 0 ? l.Words[^1].Ms : l.Ms;
+        long end = lastWord + 3000;
+        return i + 1 < transcript.Length ? Math.Min(end, Math.Max(transcript[i + 1].Ms, lastWord)) : end;
+    }
+
+    void ShowLine(Line? line)
+    {
         words.Clear();
         text.Inlines.Clear();
-        int pos = 0;
-        if (wordTimes.ValueKind == JsonValueKind.Array)
+        hasLine = line != null;
+        if (line == null)
         {
-            foreach (var item in wordTimes.EnumerateArray())
-            {
-                long ms = item[0].GetInt64();
-                int len = item[1].GetInt32();
-                if (pos >= line.Length) break;
-                len = Math.Min(len, line.Length - pos);
-                var run = new Run(line.Substring(pos, len));
-                words.Add((ms, run));
-                text.Inlines.Add(run);
-                pos += len;
-            }
+            if (moveMode) ShowPlaceholder();
+            return;
         }
-        if (pos < line.Length)
+        int pos = 0;
+        foreach (var (ms, len0) in line.Words)
         {
-            var rest = new Run(line[pos..]);
+            if (pos >= line.Text.Length) break;
+            int len = Math.Min(len0, line.Text.Length - pos);
+            var run = new Run(line.Text.Substring(pos, len));
+            words.Add((ms, run));
+            text.Inlines.Add(run);
+            pos += len;
+        }
+        if (pos < line.Text.Length)
+        {
+            var rest = new Run(line.Text[pos..]);
             words.Add((long.MinValue, rest)); // no timing: always "spoken"
             text.Inlines.Add(rest);
         }
@@ -215,7 +260,7 @@ sealed class OverlayWindow : Window
         { Foreground = new SolidColorBrush(Parse(settings.TextColor, Colors.White)) });
     }
 
-    long NowMs() => playing ? posMs + (long)(DateTime.UtcNow - posAt).TotalMilliseconds : posMs;
+    long NowMs() => (playing ? posMs + (long)(sincePos.ElapsedMilliseconds * speed) : posMs) + LeadMs;
 
     void Recolor(bool force = false)
     {
@@ -232,6 +277,18 @@ sealed class OverlayWindow : Window
 
     void Frame()
     {
+        if (transcript.Length > 0)
+        {
+            long now = NowMs();
+            int idx = FindLine(now);
+            if (idx >= 0 && now > LineEnd(idx)) idx = -1; // silence / music between lines
+            if (idx != lineIdx)
+            {
+                lineIdx = idx;
+                ShowLine(idx >= 0 ? transcript[idx] : null);
+            }
+        }
+
         bool stale = !playing && (DateTime.UtcNow - pausedSince).TotalSeconds > 5;
         bool visible = !userHidden && (moveMode || (hasLine && !stale));
         if (visible && !IsVisible) Show();
