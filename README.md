@@ -25,6 +25,8 @@ One run sets up a fresh PC: installs Spicetify + Marketplace and the .NET 10 SDK
 
 Remove one: `spicetify config extensions podcastLyrics.js-` then `spicetify apply`.
 
+Remove everything: `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1`. Removes only these tweaks: the extensions, plus the overlay program, settings, shortcut and autostart entry. Spicetify, Marketplace and the .NET SDK stay.
+
 The transcript uses an undocumented Spotify endpoint, so a Spotify update could break it.
 ## Acknowledgements
 
