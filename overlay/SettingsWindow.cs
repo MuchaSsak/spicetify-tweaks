@@ -23,13 +23,23 @@ sealed class SettingsWindow : Window
     readonly AutoSync sync;
     readonly TextBlock syncStatus = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(22, 2, 0, 0) };
 
-    public SettingsWindow(Settings settings, OverlayWindow overlay, AutoSync sync)
+    readonly AccurateTranscript accurate;
+    readonly Action accurateToggled;
+    readonly TextBlock accurateStatus = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(22, 2, 0, 0) };
+
+    public SettingsWindow(Settings settings, OverlayWindow overlay, AutoSync sync, AccurateTranscript accurate, Action accurateToggled)
     {
         this.settings = settings;
         this.overlay = overlay;
         this.sync = sync;
-        var statusTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        statusTimer.Tick += (_, _) => syncStatus.Text = sync.Enabled ? sync.StatusText : "Off";
+        this.accurate = accurate;
+        this.accurateToggled = accurateToggled;
+        var statusTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        statusTimer.Tick += (_, _) =>
+        {
+            syncStatus.Text = sync.Enabled ? sync.StatusText : "Off";
+            accurateStatus.Text = settings.AccurateTranscript ? accurate.StatusText : "Off";
+        };
         statusTimer.Start();
         Closed += (_, _) => statusTimer.Stop();
         Title = "Subtitle Overlay";
@@ -104,6 +114,37 @@ sealed class SettingsWindow : Window
         if (syncStatus.Parent is Panel old) old.Children.Remove(syncStatus);
         root.Children.Add(syncStatus);
 
+        var acc = Check("Accurate transcript (transcribes each episode in the background, then swaps it in)", settings.AccurateTranscript);
+        acc.Checked += (_, _) => { settings.AccurateTranscript = true; settings.Save(); accurateToggled(); };
+        acc.Unchecked += (_, _) => { settings.AccurateTranscript = false; settings.Save(); accurateToggled(); };
+        acc.Content = new TextBlock { Text = (string)acc.Content, TextWrapping = TextWrapping.Wrap, Foreground = Fg };
+        root.Children.Add(acc);
+        var qualityRow = new DockPanel { Margin = new Thickness(22, 4, 0, 0) };
+        qualityRow.Children.Add(new TextBlock { Text = "Quality", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        var quality = new ComboBox();
+        foreach (var (val, label) in new[]
+                 {
+                     ("Auto", "Auto (best on a graphics card, balanced otherwise)"),
+                     ("Fast", "Fast (light, for slow PCs)"),
+                     ("Balanced", "Balanced"),
+                     ("Best", "Best (needs a graphics card for good speed)"),
+                 })
+        {
+            var item = new ComboBoxItem { Content = label, Tag = val };
+            quality.Items.Add(item);
+            if (val == settings.AccurateQuality) quality.SelectedItem = item;
+        }
+        quality.SelectionChanged += (_, _) =>
+        {
+            if (quality.SelectedItem is ComboBoxItem item) { settings.AccurateQuality = (string)item.Tag; settings.Save(); }
+        };
+        qualityRow.Children.Add(quality);
+        root.Children.Add(qualityRow);
+        accurateStatus.Foreground = Muted;
+        accurateStatus.Text = settings.AccurateTranscript ? accurate.StatusText : "Off";
+        if (accurateStatus.Parent is Panel oldAcc) oldAcc.Children.Remove(accurateStatus);
+        root.Children.Add(accurateStatus);
+
         var fade = Check("Fade when mouse is over subtitles", settings.FadeOnHover);
         fade.Checked += (_, _) => { settings.FadeOnHover = true; settings.Save(); };
         fade.Unchecked += (_, _) => { settings.FadeOnHover = false; settings.Save(); };
@@ -127,6 +168,9 @@ sealed class SettingsWindow : Window
             settings.BackgroundColor = d.BackgroundColor; settings.BackgroundOpacity = d.BackgroundOpacity;
             settings.FadeOnHover = d.FadeOnHover;
             settings.AutoSync = sync.Enabled = d.AutoSync;
+            bool accWas = settings.AccurateTranscript;
+            settings.AccurateTranscript = d.AccurateTranscript; settings.AccurateQuality = d.AccurateQuality;
+            if (accWas != settings.AccurateTranscript) accurateToggled();
             settings.FontFamily = d.FontFamily; settings.Bold = d.Bold;
             settings.Hotkeys = Settings.DefaultHotkeys();
             overlay.Keys?.RegisterAll(settings.Hotkeys);

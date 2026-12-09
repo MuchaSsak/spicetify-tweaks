@@ -19,6 +19,10 @@ public sealed class Settings
     public bool FadeOnHover { get; set; } = false;
     /// <summary>Listen to Spotify's audio to keep text aligned (fixes ad-shifted transcripts).</summary>
     public bool AutoSync { get; set; } = true;
+    /// <summary>Transcribe episodes locally with Whisper and swap in the more accurate text.</summary>
+    public bool AccurateTranscript { get; set; } = true;
+    /// <summary>Whisper model choice: Auto, Fast, Balanced, Best.</summary>
+    public string AccurateQuality { get; set; } = "Auto";
     /// <summary>Global shortcuts: action id → "Ctrl+Alt+S" style text ("" = off).</summary>
     public Dictionary<string, string> Hotkeys { get; set; } = DefaultHotkeys();
 

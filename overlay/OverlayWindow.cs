@@ -20,9 +20,13 @@ sealed class OverlayWindow : Window
     readonly List<(long ms, Run run)> words = new();
     IntPtr hwnd;
 
-    // whole transcript of the current episode, sent once by the extension
-    sealed record Line(long Ms, string Text, (long Ms, int Len)[] Words);
+    // whole transcript of the current episode, sent once by the extension (may be swapped for the accurate one)
     Line[] transcript = Array.Empty<Line>();
+    Line[] original = Array.Empty<Line>(); // Spotify's own
+    string language = "en";
+    readonly TextBlock notice;
+    readonly Border noticePill;
+    DateTime noticeUntil = DateTime.MinValue;
     int lineIdx = -1;
 
     // playback clock (audio time) + auto-sync offset (audio time - transcript time)
@@ -65,7 +69,20 @@ sealed class OverlayWindow : Window
             Padding = new Thickness(20, 10, 20, 12),
             Child = text,
         };
-        Content = pill;
+        notice = new TextBlock { TextAlignment = TextAlignment.Center, Foreground = Brushes.White };
+        noticePill = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 3, 10, 4),
+            Margin = new Thickness(0, 0, 0, 6),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = notice,
+            Visibility = Visibility.Collapsed,
+        };
+        var stack = new StackPanel();
+        stack.Children.Add(noticePill);
+        stack.Children.Add(pill);
+        Content = stack;
 
         ApplySettings();
         SizeChanged += (_, _) => Reposition();
@@ -152,6 +169,9 @@ sealed class OverlayWindow : Window
         var bg = Parse(settings.BackgroundColor, Colors.Black);
         bg.A = (byte)Math.Round(Math.Clamp(settings.BackgroundOpacity, 0, 1) * 255);
         pill.Background = new SolidColorBrush(bg);
+        notice.FontSize = Math.Max(11, settings.FontSize * 0.45);
+        notice.FontFamily = text.FontFamily;
+        noticePill.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Max(bg.A, (byte)160), bg.R, bg.G, bg.B));
         Recolor(force: true);
         Reposition();
     }
@@ -167,6 +187,7 @@ sealed class OverlayWindow : Window
                 LoadTranscript(root.GetProperty("id").GetString() ?? "",
                     root.TryGetProperty("language", out var lang) ? lang.GetString() ?? "en" : "en",
                     root.GetProperty("lines"));
+                TranscriptLoaded?.Invoke(transcriptId!, language, ParseMeta(root), original);
                 break;
             case "state":
                 double speed = root.TryGetProperty("speed", out var sp) && sp.GetDouble() > 0 ? sp.GetDouble() : 1;
@@ -181,11 +202,50 @@ sealed class OverlayWindow : Window
         }
     }
 
+    /// <summary>Spotify sent an episode transcript: id, language, episode details, lines.</summary>
+    public event Action<string, string, EpisodeMeta?, Line[]>? TranscriptLoaded;
+    /// <summary>No podcast any more.</summary>
+    public event Action? Cleared;
+
+    static EpisodeMeta? ParseMeta(JsonElement root)
+    {
+        if (!root.TryGetProperty("meta", out var m) || m.ValueKind != JsonValueKind.Object) return null;
+        string S(string k) => m.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        long dur = m.TryGetProperty("durationMs", out var d) && d.ValueKind == JsonValueKind.Number ? (long)d.GetDouble() : 0;
+        return new EpisodeMeta(S("show"), S("publisher"), S("title"), S("description"), dur, S("releaseDate"));
+    }
+
+    /// <summary>Swap in a better transcript for the same episode, keeping the current position (UI thread).</summary>
+    public void ReplaceTranscript(string id, Line[] lines, bool announce)
+    {
+        if (id != transcriptId || lines.Length == 0) return;
+        transcript = lines;
+        lineIdx = -1; // next frame picks the line at the current position
+        sync.ReplaceWords(Array.ConvertAll(transcript, l => (l.Ms, l.Text, l.Words)));
+        if (announce) ShowNotice("✓ Switched to the accurate transcript");
+    }
+
+    /// <summary>Go back to Spotify's own transcript (feature turned off).</summary>
+    public void RestoreOriginal()
+    {
+        if (transcriptId == null || ReferenceEquals(transcript, original)) return;
+        transcript = original;
+        lineIdx = -1;
+        sync.ReplaceWords(Array.ConvertAll(transcript, l => (l.Ms, l.Text, l.Words)));
+    }
+
+    public void ShowNotice(string message, double seconds = 2.5)
+    {
+        notice.Text = message;
+        noticeUntil = DateTime.UtcNow.AddSeconds(seconds);
+    }
+
     public void Clear()
     {
         if (transcriptId != null) offsets[transcriptId] = sync.OffsetMs;
         transcriptId = null;
-        transcript = Array.Empty<Line>();
+        transcript = original = Array.Empty<Line>();
+        Cleared?.Invoke();
         lineIdx = -1;
         ShowLine(null);
         sync.ClearTranscript();
@@ -198,6 +258,7 @@ sealed class OverlayWindow : Window
     {
         if (transcriptId != null) offsets[transcriptId] = sync.OffsetMs;
         transcriptId = id;
+        this.language = language;
         var list = new List<Line>();
         foreach (var l in lines.EnumerateArray())
         {
@@ -208,7 +269,7 @@ sealed class OverlayWindow : Window
             list.Add(new Line((long)l.GetProperty("ms").GetDouble(), l.GetProperty("text").GetString() ?? "", w.ToArray()));
         }
         list.Sort((a, b) => a.Ms.CompareTo(b.Ms));
-        transcript = list.ToArray();
+        transcript = original = list.ToArray();
         lineIdx = -1;
         ShowLine(null);
         sync.SetTranscript(id, language, Array.ConvertAll(transcript, l => (l.Ms, l.Text, l.Words)),
@@ -311,6 +372,8 @@ sealed class OverlayWindow : Window
         if (!visible) return;
 
         if (hasLine) Recolor();
+        var nv = DateTime.UtcNow < noticeUntil ? Visibility.Visible : Visibility.Collapsed;
+        if (noticePill.Visibility != nv) noticePill.Visibility = nv;
 
         // optional: fade out while the mouse is over the subtitles (clicks always pass through)
         double target = 1;

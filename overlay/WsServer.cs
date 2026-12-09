@@ -34,9 +34,17 @@ sealed class WsServer
     public void Broadcast(string text)
     {
         var data = Encoding.UTF8.GetBytes(text);
-        byte[] head = data.Length < 126 ? new byte[] { 0x81, (byte)data.Length }
-            : data.Length < 65536 ? new byte[] { 0x81, 126, (byte)(data.Length >> 8), (byte)data.Length }
-            : throw new ArgumentException("message too long");
+        byte[] head;
+        if (data.Length < 126) head = new byte[] { 0x81, (byte)data.Length };
+        else if (data.Length < 65536) head = new byte[] { 0x81, 126, (byte)(data.Length >> 8), (byte)data.Length };
+        else
+        {
+            // whole transcripts (accurate version sent to the Spotify panel) can be a few hundred KB
+            head = new byte[10];
+            head[0] = 0x81; head[1] = 127;
+            long len = data.Length;
+            for (int i = 9; i >= 2; i--) { head[i] = (byte)len; len >>= 8; }
+        }
         var frame = new byte[head.Length + data.Length];
         head.CopyTo(frame, 0);
         data.CopyTo(frame, head.Length);

@@ -14,8 +14,12 @@
   const ICON =
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M2 3h12v1.5H2zm0 3.5h9V8H2zm0 3.5h12v1.5H2zm0 3.5h7V15H2z"/></svg>';
 
-  const cache = new Map(); // episodeId -> lines[] | null
+  const cache = new Map(); // episodeId -> lines[] | null  (Spotify's own transcript)
+  const accurate = new Map(); // episodeId -> lines[] made by the overlay app (Whisper), shown instead
+  const metas = new Map(); // episodeId -> episode details for the overlay (show, title, ...)
   let lines = null;
+  // what the panel shows: the accurate transcript once the overlay made one, else Spotify's
+  const view = () => (currentId && accurate.get(currentId)) || lines;
   let currentId = null;
   let activeIdx = -1;
   let userScrollUntil = 0;
@@ -67,9 +71,9 @@
     button.active = v;
     if (v) {
       const prev = body.children[activeIdx];
-      if (prev && lines) {
+      if (prev && view()) {
         prev.classList.remove("active");
-        prev.textContent = lines[activeIdx].text;
+        prev.textContent = view()[activeIdx].text;
       }
       activeIdx = -1;
       userScrollUntil = 0;
@@ -119,6 +123,38 @@
     return res;
   }
 
+  // Show name, title, description, length, date: the overlay uses them to find the episode's
+  // public MP3 and as spelling hints for names. Web API first, player metadata as fallback.
+  async function fetchMeta(id, item) {
+    if (metas.has(id)) return metas.get(id);
+    const md = (item && item.metadata) || {};
+    let meta = {
+      show: (item && item.show && item.show.name) || md.album_title || md.show_name || "",
+      publisher: (item && item.show && item.show.publisher) || md.artist_name || "",
+      title: (item && item.name) || md.title || "",
+      description: "",
+      durationMs: Number((item && item.duration && item.duration.milliseconds) || md.duration || 0),
+      releaseDate: "",
+    };
+    try {
+      const e = await S.CosmosAsync.get(`https://api.spotify.com/v1/episodes/${id}?market=from_token`);
+      if (e && e.name) {
+        meta = {
+          show: (e.show && e.show.name) || meta.show,
+          publisher: (e.show && e.show.publisher) || meta.publisher,
+          title: e.name,
+          description: e.description || "",
+          durationMs: Number(e.duration_ms) || meta.durationMs,
+          releaseDate: e.release_date || "",
+        };
+      }
+    } catch (err) {
+      console.warn("[podcastLyrics] episode details fetch failed", err);
+    }
+    metas.set(id, meta);
+    return meta;
+  }
+
   // ---------- render ----------
   function render() {
     body.innerHTML = "";
@@ -136,7 +172,7 @@
       return;
     }
     const frag = document.createDocumentFragment();
-    lines.forEach((l, i) => {
+    view().forEach((l, i) => {
       const p = document.createElement("p");
       p.className = "pl-line" + (l.heading ? " heading" : "");
       p.textContent = l.text;
@@ -152,10 +188,11 @@
   }
 
   function findIdx(ms) {
-    let lo = 0, hi = lines.length - 1, ans = -1;
+    const ls = view();
+    let lo = 0, hi = ls.length - 1, ans = -1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (lines[mid].ms <= ms) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+      if (ls[mid].ms <= ms) { ans = mid; lo = mid + 1; } else hi = mid - 1;
     }
     return ans;
   }
@@ -191,22 +228,23 @@
   }
 
   function tick() {
-    if (!open || !lines) return;
+    const ls = view();
+    if (!open || !ls) return;
     const now = position() - syncOffset() + 150;
     const idx = findIdx(now);
     const els = body.children;
     if (idx !== activeIdx) {
       const prev = els[activeIdx];
-      if (prev) {
+      if (prev && ls[activeIdx]) {
         prev.classList.remove("active");
-        prev.textContent = lines[activeIdx].text;
+        prev.textContent = ls[activeIdx].text;
       }
       for (let i = 0; i < els.length; i++) els[i].classList.toggle("past", i < idx);
       activeIdx = idx;
       const el = els[idx];
       if (el) {
         el.classList.add("active");
-        wordify(el, lines[idx]);
+        wordify(el, ls[idx]);
         if (Date.now() > userScrollUntil) {
           body.scrollTop = el.offsetTop - body.clientHeight / 2 + el.clientHeight / 2;
         }
@@ -252,6 +290,23 @@
       try {
         const m = JSON.parse(e.data);
         if (m.type === "offset") offsets.set(m.id, { ms: Number(m.ms) || 0, status: m.status });
+        // overlay finished a more accurate transcript (same timeline as Spotify's): show it here too
+        if (m.type === "accurate" && Array.isArray(m.lines)) {
+          accurate.set(
+            m.id,
+            m.lines.map((l) => ({
+              ms: l.ms,
+              text: l.text,
+              heading: false,
+              words: l.words.map(([startMs, numChars]) => ({ startMs, numChars })),
+            }))
+          );
+          if (m.id === currentId) render();
+        }
+        if (m.type === "accurate-off") {
+          accurate.delete(m.id);
+          if (m.id === currentId) render();
+        }
       } catch (err) {}
     };
   }
@@ -269,6 +324,7 @@
           type: "transcript",
           id,
           language: lines.language || "en",
+          meta: metas.get(id) || null, // lets the overlay find the episode's public audio
           lines: lines
             .filter((l) => !l.heading)
             .map((l) => ({
@@ -305,7 +361,7 @@
     lines = undefined;
     render();
     sync();
-    const res = await fetchTranscript(id);
+    const [res] = await Promise.all([fetchTranscript(id), fetchMeta(id, item)]);
     if (id !== currentId) return;
     lines = res;
     render();

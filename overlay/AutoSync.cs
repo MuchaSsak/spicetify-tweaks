@@ -98,6 +98,32 @@ sealed class AutoSync
     public void SetTranscript(string id, string language, IEnumerable<(long ms, string text, (long ms, int len)[] words)> lines,
                               double? rememberedOffset)
     {
+        var (tok, ms, idx) = Index(lines);
+        lock (gate)
+        {
+            transcriptId = id;
+            english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+            tokens = tok;
+            tokenMs = ms;
+            bigrams = idx;
+            OffsetMs = rememberedOffset ?? 0;
+            lockedAt = DateTime.MinValue;
+            waitingSince = DateTime.UtcNow;
+            misses = 0;
+        }
+        SetStatus(english ? State.Listening : State.Off, english ? "Listening…" : "Off (transcript not in English)");
+    }
+
+    /// <summary>Same episode, better words on the same timeline: keep offset and lock.</summary>
+    public void ReplaceWords(IEnumerable<(long ms, string text, (long ms, int len)[] words)> lines)
+    {
+        var (tok, ms, idx) = Index(lines);
+        lock (gate) { tokens = tok; tokenMs = ms; bigrams = idx; }
+    }
+
+    static (string[] tok, long[] ms, Dictionary<string, List<int>> idx) Index(
+        IEnumerable<(long ms, string text, (long ms, int len)[] words)> lines)
+    {
         var tok = new List<string>();
         var ms = new List<long>();
         foreach (var (lineMs, text, words) in lines)
@@ -125,19 +151,7 @@ sealed class AutoSync
             if (!idx.TryGetValue(key, out var list)) idx[key] = list = new List<int>();
             list.Add(i);
         }
-        lock (gate)
-        {
-            transcriptId = id;
-            english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
-            tokens = tok.ToArray();
-            tokenMs = ms.ToArray();
-            bigrams = idx;
-            OffsetMs = rememberedOffset ?? 0;
-            lockedAt = DateTime.MinValue;
-            waitingSince = DateTime.UtcNow;
-            misses = 0;
-        }
-        SetStatus(english ? State.Listening : State.Off, english ? "Listening…" : "Off (transcript not in English)");
+        return (tok.ToArray(), ms.ToArray(), idx);
     }
 
     public void ClearTranscript()

@@ -9,8 +9,10 @@ namespace SubtitleOverlay;
 static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--self-test") { SelfTest.Run(args[1..]); return; }
+
         using var single = new Mutex(true, "SubtitleOverlay.SingleInstance", out bool first);
         if (!first) return;
 
@@ -19,7 +21,37 @@ static class Program
         var clock = new PlaybackClock();
         var sync = new AutoSync(clock) { Enabled = settings.AutoSync };
         var overlay = new OverlayWindow(settings, clock, sync);
+        var accurate = new AccurateTranscript(settings);
+        var server = new WsServer();
         SettingsWindow? settingsWindow = null;
+
+        // accurate transcript: start in the background for each episode, swap in when ready
+        overlay.TranscriptLoaded += (id, lang, meta, lines) => accurate.Request(id, lang, meta, lines);
+        overlay.Cleared += accurate.Cancel;
+        accurate.Ready += (id, lines, fresh) => overlay.Dispatcher.BeginInvoke(() =>
+        {
+            if (!settings.AccurateTranscript) return;
+            overlay.ReplaceTranscript(id, lines, announce: fresh);
+            // the Spotify panel shows the same text
+            server.Broadcast(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                type = "accurate", id,
+                lines = Array.ConvertAll(lines, l => new
+                {
+                    ms = l.Ms, text = l.Text, words = Array.ConvertAll(l.Words, w => new[] { w.Ms, (long)w.Len }),
+                }),
+            }));
+        });
+        void AccurateToggled()
+        {
+            accurate.SettingsChanged();
+            if (!settings.AccurateTranscript)
+            {
+                overlay.RestoreOriginal();
+                if (overlay.TranscriptId is string id)
+                    server.Broadcast(System.Text.Json.JsonSerializer.Serialize(new { type = "accurate-off", id }));
+            }
+        }
 
         var toggleItem = new ToolStripMenuItem("Hide subtitles");
         void Toggle()
@@ -30,7 +62,7 @@ static class Program
         void OpenSettings()
         {
             if (settingsWindow != null) { settingsWindow.Activate(); return; }
-            settingsWindow = new SettingsWindow(settings, overlay, sync);
+            settingsWindow = new SettingsWindow(settings, overlay, sync, accurate, AccurateToggled);
             settingsWindow.Closed += (_, _) => settingsWindow = null;
             settingsWindow.Show();
         }
@@ -64,7 +96,6 @@ static class Program
         };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenSettings(); };
 
-        var server = new WsServer();
         server.OnMessage += msg => overlay.Dispatcher.BeginInvoke(() =>
         {
             try { overlay.Handle(msg); } catch { /* ignore malformed */ }
