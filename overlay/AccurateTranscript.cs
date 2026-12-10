@@ -140,8 +140,20 @@ sealed class AccurateTranscript
         if (job.Meta == null || job.Meta.Show.Length == 0) throw new Exception("Spotify gave no episode details");
 
         var words = TranscribeEpisode(job.Id, job.Meta, job.Language, out var model, ct);
-        var lines = Align(words, job.Spotify, out var report);
-        Log(report);
+        Line[] lines;
+        if (job.Spotify.Length == 0)
+        {
+            // Spotify has no transcript for this episode: Whisper's own timings (positions in the
+            // feed's MP3) become the timeline; auto-sync shifts it onto Spotify's audio by listening
+            lines = BuildLines(words, words.Select(w => (long?)w.Ms).ToArray());
+            Log($"no Spotify transcript: {lines.Length} lines from Whisper timings");
+            if (lines.Length == 0) throw new Exception("Whisper heard no words");
+        }
+        else
+        {
+            lines = Align(words, job.Spotify, out var report);
+            Log(report);
+        }
         ct.ThrowIfCancellationRequested();
 
         SaveCache(job.Id, model, lines);
@@ -468,7 +480,14 @@ sealed class AccurateTranscript
                 mapped[i] = null;
         mappedOut = mapped;
 
-        // build lines: sentence ends, long pauses, gaps, or length
+        var lines = BuildLines(words, mapped);
+        report += $", {lines.Length} lines, kept {mapped.Count(x => x != null)}/{words.Count} words";
+        return lines;
+    }
+
+    /// <summary>Group timed words into subtitle lines: sentence ends, long pauses, gaps (null), or length.</summary>
+    internal static Line[] BuildLines(List<Word> words, long?[] mapped)
+    {
         var lines = new List<Line>();
         var cur = new List<(string text, long ms)>();
         long prev = long.MinValue;
@@ -493,7 +512,6 @@ sealed class AccurateTranscript
             if ((sentenceEnd && cur.Count >= 3) || (clause && cur.Count >= 12) || cur.Count >= 18) Flush();
         }
         Flush();
-        report += $", {lines.Count} lines, kept {mapped.Count(x => x != null)}/{words.Count} words";
         return lines.ToArray();
     }
 

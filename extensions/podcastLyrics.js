@@ -55,11 +55,12 @@
   const panel = document.createElement("div");
   panel.id = "pl-panel";
   panel.innerHTML =
-    '<div id="pl-head"><span>Transcript</span><button id="pl-close" title="Close">✕</button></div><div id="pl-body"></div>';
+    '<div id="pl-head"><span>Transcript</span><button id="pl-reload" title="Reload transcript">↻</button><button id="pl-close" title="Close">✕</button></div><div id="pl-body"></div>';
   document.body.appendChild(panel);
   const body = panel.querySelector("#pl-body");
   const head = panel.querySelector("#pl-head span");
   panel.querySelector("#pl-close").onclick = () => setOpen(false);
+  panel.querySelector("#pl-reload").onclick = () => reload();
   body.addEventListener("wheel", () => (userScrollUntil = Date.now() + 4000), { passive: true });
   body.addEventListener("touchmove", () => (userScrollUntil = Date.now() + 4000), { passive: true });
 
@@ -95,7 +96,8 @@
   }
 
   function parse(json) {
-    const sections = json && (json.section || json.sections || json.transcript?.section || []);
+    const raw = json && (json.section || json.sections || json.transcript?.section || json.transcript?.sections);
+    const sections = Array.isArray(raw) ? raw : [];
     const out = [];
     for (const s of sections) {
       const ms = Number(s.startMs ?? s.start_ms ?? s.startTimeMs ?? 0);
@@ -103,24 +105,49 @@
       const t = textOf(s).trim();
       if (!t) continue;
       const sent = s.text && s.text.sentence;
-      const words = sent && Array.isArray(sent.highlight) ? sent.highlight : null;
-      out.push({ ms, text: t, heading: isHeading, words });
+      // keep only words with usable timings: one bad entry used to make the overlay drop the episode
+      const words =
+        sent && Array.isArray(sent.highlight)
+          ? sent.highlight
+              .map((w) => ({ startMs: Number(w && w.startMs), numChars: Number(w && w.numChars) }))
+              .filter((w) => Number.isFinite(w.startMs) && Number.isFinite(w.numChars) && w.numChars >= 0)
+          : null;
+      out.push({ ms: Number.isFinite(ms) ? ms : 0, text: t, heading: isHeading, words: words && words.length ? words : null });
     }
     out.sort((a, b) => a.ms - b.ms);
     out.language = (json && json.language) || "en";
     return out.length ? out : null;
   }
 
+  // A Spotify request that never settles must not leave the panel stuck on "Loading…".
+  const withTimeout = (p, ms) =>
+    Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+
+  // Only a real answer is cached: a network error / timeout is retried, so one hiccup
+  // doesn't make an episode look like it has no transcript until Spotify restarts.
   async function fetchTranscript(id) {
     if (cache.has(id)) return cache.get(id);
-    let res = null;
-    try {
-      res = parse(await S.CosmosAsync.get(ENDPOINT(id)));
-    } catch (e) {
-      console.warn("[podcastLyrics] transcript fetch failed", e);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+      try {
+        const json = await withTimeout(S.CosmosAsync.get(ENDPOINT(id)), 15000);
+        // Cosmos returns errors as objects: 404 = Spotify made no transcript (final), anything else = retry
+        if (json && typeof json.code === "number" && json.code !== 404 && !json.section && !json.sections)
+          throw new Error(`HTTP ${json.code} ${json.message || ""}`);
+        const res = parse(json);
+        log(
+          res
+            ? `transcript ${id}: ${res.length} lines`
+            : `transcript ${id}: nothing usable, keys=${json && typeof json === "object" ? Object.keys(json).join(",") : typeof json} body=${JSON.stringify(json).slice(0, 400)}`
+        );
+        cache.set(id, res);
+        return res;
+      } catch (e) {
+        console.warn(`[podcastLyrics] transcript fetch failed (try ${attempt + 1})`, e);
+        log(`transcript ${id}: try ${attempt + 1} failed: ${(e && (e.message || e.status)) || e} ${JSON.stringify(e).slice(0, 300)}`);
+      }
     }
-    cache.set(id, res);
-    return res;
+    return null; // not cached: next time the episode plays it's tried again
   }
 
   // Show name, title, description, length, date: the overlay uses them to find the episode's
@@ -137,7 +164,10 @@
       releaseDate: "",
     };
     try {
-      const e = await S.CosmosAsync.get(`https://api.spotify.com/v1/episodes/${id}?market=from_token`);
+      const e = await withTimeout(
+        S.CosmosAsync.get(`https://api.spotify.com/v1/episodes/${id}?market=from_token`),
+        8000
+      );
       if (e && e.name) {
         meta = {
           show: (e.show && e.show.name) || meta.show,
@@ -146,6 +176,7 @@
           description: e.description || "",
           durationMs: Number(e.duration_ms) || meta.durationMs,
           releaseDate: e.release_date || "",
+          language: e.language || (Array.isArray(e.languages) && e.languages[0]) || "",
         };
       }
     } catch (err) {
@@ -167,8 +198,10 @@
       body.innerHTML = '<div id="pl-msg">Loading transcript…</div>';
       return;
     }
-    if (!lines) {
-      body.innerHTML = '<div id="pl-msg">Spotify has no transcript for this episode.</div>';
+    if (!view()) {
+      body.innerHTML = cache.has(currentId)
+        ? '<div id="pl-msg">Spotify has no transcript for this episode. If Subtitle Overlay is running with <i>Accurate transcript</i> on, it is making one from the episode audio: it appears here in a few minutes.</div>'
+        : '<div id="pl-msg">Couldn\'t reach Spotify for the transcript. Retrying automatically… (or press ↻)</div>';
       return;
     }
     const frag = document.createDocumentFragment();
@@ -277,6 +310,7 @@
     ws.onopen = () => {
       retryMs = 3000;
       sentTranscript = null;
+      flushLogs();
       sync();
     };
     ws.onclose = () => {
@@ -303,6 +337,8 @@
           );
           if (m.id === currentId) render();
         }
+        // tray menu → "Reload transcript" in the overlay app
+        if (m.type === "reload") reload();
         if (m.type === "accurate-off") {
           accurate.delete(m.id);
           if (m.id === currentId) render();
@@ -313,19 +349,34 @@
   connect();
 
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+  // diagnostics end up in %LOCALAPPDATA%\SubtitleOverlay\spotify.log (queued until the overlay connects)
+  const pendingLogs = [];
+  function log(text) {
+    console.log("[podcastLyrics]", text);
+    pendingLogs.push(text);
+    if (pendingLogs.length > 50) pendingLogs.shift();
+    flushLogs();
+  }
+  function flushLogs() {
+    while (ws && ws.readyState === 1 && pendingLogs.length) send({ type: "log", text: pendingLogs.shift() });
+  }
   function sync() {
     if (!ws || ws.readyState !== 1) return;
-    const id = lines ? currentId : null;
+    // Spotify answered "no transcript" (cached null): still hand the episode to the overlay with no
+    // lines, so it transcribes the public audio itself (Whisper) and uses those timings
+    const missing = !!currentId && lines === null && cache.has(currentId);
+    const id = lines || missing ? currentId : null;
     if (id !== sentTranscript) {
       sentTranscript = id;
+      const meta = metas.get(id) || null;
       if (!id) send({ type: "clear" });
       else
         send({
           type: "transcript",
           id,
-          language: lines.language || "en",
-          meta: metas.get(id) || null, // lets the overlay find the episode's public audio
-          lines: lines
+          language: (lines && lines.language) || (meta && meta.language) || "en",
+          meta, // lets the overlay find the episode's public audio
+          lines: (lines || [])
             .filter((l) => !l.heading)
             .map((l) => ({
               ms: l.ms,
@@ -358,6 +409,7 @@
       sync();
       return;
     }
+    log(`episode ${id} "${item.name || ""}"`);
     lines = undefined;
     render();
     sync();
@@ -366,6 +418,23 @@
     lines = res;
     render();
     sync();
+    // auto repair: the request failed (not "no transcript"), so try again in a bit
+    if (!res && !cache.has(id)) {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => currentId === id && !lines && reload(), 30000);
+    }
+  }
+  let retryTimer = 0;
+
+  // Manual repair: forget what we have for this episode, fetch it again and resend it to the overlay.
+  function reload() {
+    const id = currentId;
+    if (!id) return;
+    cache.delete(id);
+    metas.delete(id);
+    sentTranscript = null;
+    currentId = null; // so onChange treats it as a new episode
+    onChange();
   }
 
   S.Player.addEventListener("songchange", onChange);

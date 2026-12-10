@@ -199,6 +199,15 @@ sealed class OverlayWindow : Window
             case "clear":
                 Clear();
                 break;
+            case "log": // diagnostics from the Spotify extension
+                try
+                {
+                    var dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SubtitleOverlay");
+                    System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "spotify.log"),
+                        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {root.GetProperty("text").GetString()}\n");
+                }
+                catch { }
+                break;
         }
     }
 
@@ -260,13 +269,28 @@ sealed class OverlayWindow : Window
         transcriptId = id;
         this.language = language;
         var list = new List<Line>();
+        // tolerant: a single malformed word or line is skipped instead of losing the whole episode
+        static bool Num(JsonElement e, out double v)
+        {
+            v = 0;
+            if (e.ValueKind == JsonValueKind.Number) return e.TryGetDouble(out v) && double.IsFinite(v);
+            return e.ValueKind == JsonValueKind.String &&
+                   double.TryParse(e.GetString(), System.Globalization.NumberStyles.Float,
+                                   System.Globalization.CultureInfo.InvariantCulture, out v) && double.IsFinite(v);
+        }
         foreach (var l in lines.EnumerateArray())
         {
+            if (l.ValueKind != JsonValueKind.Object) continue;
+            if (!l.TryGetProperty("ms", out var msEl) || !Num(msEl, out var lineMs)) continue;
+            var text = l.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
+            if (text.Length == 0) continue;
             var w = new List<(long, int)>();
             if (l.TryGetProperty("words", out var words) && words.ValueKind == JsonValueKind.Array)
                 foreach (var item in words.EnumerateArray())
-                    w.Add(((long)item[0].GetDouble(), item[1].GetInt32()));
-            list.Add(new Line((long)l.GetProperty("ms").GetDouble(), l.GetProperty("text").GetString() ?? "", w.ToArray()));
+                    if (item.ValueKind == JsonValueKind.Array && item.GetArrayLength() >= 2 &&
+                        Num(item[0], out var wMs) && Num(item[1], out var wLen) && wLen >= 0)
+                        w.Add(((long)wMs, (int)wLen));
+            list.Add(new Line((long)lineMs, text, w.ToArray()));
         }
         list.Sort((a, b) => a.Ms.CompareTo(b.Ms));
         transcript = original = list.ToArray();

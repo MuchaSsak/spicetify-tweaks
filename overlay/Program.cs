@@ -84,6 +84,9 @@ static class Program
         var menu = new ContextMenuStrip();
         menu.Items.Add(toggleItem);
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
+        // manual repair: Spotify fetches the episode's transcript again and resends it
+        menu.Items.Add("Reload transcript", null, (_, _) =>
+            server.Broadcast(System.Text.Json.JsonSerializer.Serialize(new { type = "reload" })));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => app.Shutdown());
 
@@ -98,7 +101,18 @@ static class Program
 
         server.OnMessage += msg => overlay.Dispatcher.BeginInvoke(() =>
         {
-            try { overlay.Handle(msg); } catch { /* ignore malformed */ }
+            try { overlay.Handle(msg); }
+            catch (Exception ex)
+            {
+                // don't fail silently: an episode that "won't load" should leave a trace
+                try
+                {
+                    var dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SubtitleOverlay");
+                    System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "errors.log"),
+                        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} message failed ({msg.Length} chars, {msg[..Math.Min(80, msg.Length)]}…): {ex}\n");
+                }
+                catch { }
+            }
         });
         server.OnAllDisconnected += () => overlay.Dispatcher.BeginInvoke(overlay.Clear);
         server.OnConnected += () => sync.EnsureCapture(); // (re)attach to Spotify's audio
