@@ -34,7 +34,7 @@ sealed class AccurateTranscript
     static readonly string ModelsDir = Path.Combine(DataDir, "models");
     static readonly string CacheDir = Path.Combine(DataDir, "transcripts");
     static readonly string TempDir = Path.Combine(DataDir, "tmp");
-    const int CacheVersion = 1;
+    const int CacheVersion = 2; // 2: redo transcripts saved before the Whisper loop fix
 
     readonly Settings settings;
     readonly object gate = new();
@@ -241,6 +241,10 @@ sealed class AccurateTranscript
         var builder = factory.CreateBuilder()
             .WithLanguage(language.Length >= 2 ? language[..2].ToLowerInvariant() : "en")
             .WithPrompt(Prompt(meta))
+            // don't feed the previous window's text back in: that is what lets Whisper fall into
+            // a loop, repeating one sentence for minutes. The episode prompt (names) is kept.
+            .WithNoContext()
+            .WithCarryInitialPrompt(true)
             .WithTokenTimestamps()
             .WithProbabilities()
             .WithThreads(Math.Max(1, Math.Min(8, Environment.ProcessorCount - 2)))
@@ -260,7 +264,45 @@ sealed class AccurateTranscript
                 AddWords(seg, words);
         }, ct);
         task.GetAwaiter().GetResult();
+        int looped = RemoveLoops(words);
+        if (looped > 0) Log($"removed {looped} repeated words (Whisper loop)");
         return words;
+    }
+
+    /// <summary>
+    /// Whisper can get stuck repeating one phrase ("Apologetics is an example of the Bible." × 200).
+    /// A phrase of 3+ words said 3+ times in a row is a loop: keep the first copy.
+    /// </summary>
+    internal static int RemoveLoops(List<Word> words)
+    {
+        var tok = words.Select(w => Norm(w.Text)).ToList();
+        var keep = new bool[words.Count];
+        Array.Fill(keep, true);
+        int removed = 0, i = 0;
+        while (i < tok.Count)
+        {
+            int bestLen = 0, bestReps = 0;
+            for (int len = 3; len <= 40 && i + len * 3 <= tok.Count; len++)
+            {
+                int reps = 1;
+                while (i + (reps + 1) * len <= tok.Count && Same(i, i + reps * len, len)) reps++;
+                if (reps >= 3 && reps * len > bestReps * bestLen) { bestLen = len; bestReps = reps; }
+            }
+            if (bestLen == 0) { i++; continue; }
+            for (int j = i + bestLen; j < i + bestLen * bestReps; j++) { keep[j] = false; removed++; }
+            i += bestLen * bestReps;
+        }
+        if (removed == 0) return 0;
+        var kept = words.Where((_, j) => keep[j]).ToList();
+        words.Clear();
+        words.AddRange(kept);
+        return removed;
+
+        bool Same(int a, int b, int len)
+        {
+            for (int k = 0; k < len; k++) if (tok[a + k] != tok[b + k] || tok[a + k].Length == 0) return false;
+            return true;
+        }
     }
 
     static void AddWords(SegmentData seg, List<Word> words)
@@ -439,6 +481,7 @@ sealed class AccurateTranscript
         long firstS = sMs[0], lastS = sMs[^1];
 
         var mapped = new long?[words.Count];
+        int bogus = 0;
         for (int i = 0; i < words.Count; i++)
         {
             long t = words[i].Ms;
@@ -459,6 +502,9 @@ sealed class AccurateTranscript
             long dW = WT(k + 1) - WT(k), dS = ST(k + 1) - ST(k);
             if (dW > 0 && dW <= dS + 3000)
             {
+                // same length of audio but far more words than Spotify heard: Whisper made them up (a loop)
+                int nW = aw[k + 1] - aw[k], nS = aS[k + 1] - aS[k];
+                if (nW > nS * 2 + 20) { bogus++; continue; }
                 mapped[i] = ST(k) + (long)((t - WT(k)) * (double)dS / dW);
                 continue;
             }
@@ -481,7 +527,10 @@ sealed class AccurateTranscript
         mappedOut = mapped;
 
         var lines = BuildLines(words, mapped);
-        report += $", {lines.Length} lines, kept {mapped.Count(x => x != null)}/{words.Count} words";
+        int kept = mapped.Count(x => x != null);
+        report += $", {lines.Length} lines, kept {kept}/{words.Count} words" + (bogus > 0 ? $", dropped {bogus} made-up" : "");
+        if (kept > sTok.Count * 3 / 2 + 50)
+            throw new Exception($"Whisper's transcript looks broken ({kept} words vs Spotify's {sTok.Count})");
         return lines;
     }
 
